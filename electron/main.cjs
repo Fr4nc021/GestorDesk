@@ -110,6 +110,8 @@ const {
   listarVendasPorPeriodo,
   listarVendasPorPeriodoEArtesao,
   excluirVenda,
+  listarVendasCanceladasPendentes,
+  resolverVendaCancelada,
   obterVendaParaEdicao,
   atualizarVenda,
   criarMovimentacaoCaixa,
@@ -673,6 +675,8 @@ ipcMain.handle('listar-vendas-por-periodo-e-artesao', (_, dataInicio, dataFim, a
   listarVendasPorPeriodoEArtesao(dataInicio, dataFim, artesaoId ?? null),
 )
 ipcMain.handle('excluir-venda', (_, id) => excluirVenda(id))
+ipcMain.handle('listar-vendas-canceladas-pendentes', () => listarVendasCanceladasPendentes())
+ipcMain.handle('resolver-venda-cancelada', (_, vendaId, devolverEstoque) => resolverVendaCancelada(vendaId, !!devolverEstoque))
 ipcMain.handle('obter-venda-para-edicao', (_, id) => obterVendaParaEdicao(id))
 ipcMain.handle('atualizar-venda', (_, id, data) => atualizarVenda(id, data))
 

@@ -25,6 +25,7 @@ const {
   contarTentativasNotaFiscalDevolucaoCliente,
   listarNotasParaXml,
   listarXmlsEntrada,
+  estornarEstoqueVendaCancelada,
 } = require('../database')
 const focus = require('./focusNfe')
 const { criarZip } = require('./zip')
@@ -265,12 +266,15 @@ async function cancelarNota(notaId, justificativa) {
   const { http, dados } = resposta
   if (http >= 200 && http < 300 && dados?.status === 'cancelado') {
     if (nota.devolucao_id) definirStatusDevolucao(nota.devolucao_id, 'aguardando_nf')
-    return atualizarNotaFiscal(notaId, {
+    const atualizada = atualizarNotaFiscal(notaId, {
       status: 'cancelado',
       cancelada_em: new Date().toISOString(),
       justificativa_cancelamento: texto,
       mensagem: dados.mensagem_sefaz || 'Nota cancelada.',
     })
+    // Cupom de venda cancelado: as peças voltam ao estoque.
+    if (nota.venda_id && String(nota.modelo) === '65' && !nota.devolucao_id && !nota.devolucao_cliente_id) estornarEstoqueVendaCancelada(nota.venda_id)
+    return atualizada
   }
   throw new Error(focus.mensagemDaResposta(resposta))
 }

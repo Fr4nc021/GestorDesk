@@ -113,6 +113,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listarVendasPorPeriodoEArtesao: (dataInicio, dataFim, artesaoId) =>
     invoke('listar-vendas-por-periodo-e-artesao', dataInicio, dataFim, artesaoId),
   excluirVenda: (id) => invoke('excluir-venda', id),
+  listarVendasCanceladasPendentes: () => invoke('listar-vendas-canceladas-pendentes'),
+  resolverVendaCancelada: (vendaId, devolverEstoque) => invoke('resolver-venda-cancelada', vendaId, devolverEstoque),
   obterVendaParaEdicao: (id) => invoke('obter-venda-para-edicao', id),
   atualizarVenda: (id, data) => invoke('atualizar-venda', id, data),
   salvarRelatorioPDF: (pdfBase64, filename) => invoke('salvar-relatorio-pdf', pdfBase64, filename),

@@ -5814,3 +5814,8 @@ button.caixa-btn-filtro-periodo {
 .relatorio-cupons-cancelado .relatorio-cupons-valor {
   text-decoration: line-through;
 }
+
+.revisao-cancelado {
+  border-top: 1px solid #e0e0e0;
+  padding: 12px 0;
+}
