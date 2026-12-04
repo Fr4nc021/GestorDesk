@@ -721,19 +721,19 @@ ipcMain.handle('listar-produtos-mais-vendidos-por-periodo', (_, dataInicio, data
   listarProdutosMaisVendidosPorPeriodo(dataInicio, dataFim))
 
 // Relatórios
-ipcMain.handle('obter-resumo-vendas-periodo', (_, dataInicio, dataFim, artesaoId) => 
-  obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null))
-ipcMain.handle('obter-vendas-por-dia', (_, dataInicio, dataFim, artesaoId) => 
-  obterVendasPorDia(dataInicio, dataFim, artesaoId ?? null))
+ipcMain.handle('obter-resumo-vendas-periodo', (_, dataInicio, dataFim, artesaoId, opcoes) => 
+  obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null, opcoes || {}))
+ipcMain.handle('obter-vendas-por-dia', (_, dataInicio, dataFim, artesaoId, opcoes) => 
+  obterVendasPorDia(dataInicio, dataFim, artesaoId ?? null, opcoes || {}))
 ipcMain.handle('obter-total-vendas-hoje', () => obterTotalVendasHoje())
 ipcMain.handle('obter-lucro-periodo', (_, dataInicio, dataFim) => 
   obterLucroPeriodo(dataInicio, dataFim))
 ipcMain.handle('listar-produtos-mais-vendidos-por-periodo-e-artesao', (_, dataInicio, dataFim, artesaoId) => 
   listarProdutosMaisVendidosPorPeriodoEArtesao(dataInicio, dataFim, artesaoId ?? null))
-ipcMain.handle('contar-produtos-por-artesao', (_, artesaoId) => 
-  contarProdutosPorArtesao(artesaoId))
-ipcMain.handle('obter-relatorio-custo-vendas-periodo', (_, dataInicio, dataFim, artesaoId) => 
-  obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null))
+ipcMain.handle('contar-produtos-por-artesao', (_, artesaoId, opcoes) => 
+  contarProdutosPorArtesao(artesaoId, opcoes || {}))
+ipcMain.handle('obter-relatorio-custo-vendas-periodo', (_, dataInicio, dataFim, artesaoId, opcoes) => 
+  obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null, opcoes || {}))
 ipcMain.handle('obter-totais-pagamentos-por-periodo', (_, dataInicio, dataFim) =>
   obterTotaisPagamentosPorPeriodo(dataInicio, dataFim))
 

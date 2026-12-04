@@ -25,6 +25,7 @@ import {
 import ModalNcmLote from '../components/ModalNcmLote'
 import Barcode from 'react-barcode'
 import JsBarcode from 'jsbarcode'
+import { jsPDF } from 'jspdf'
 
 export default function Produtos() {
   const [produtos, setProdutos] = useState([])
@@ -33,6 +34,8 @@ export default function Produtos() {
   const [loading, setLoading] = useState(true)
   const [busca, setBusca] = useState('')
   const [filtroStatus, setFiltroStatus] = useState('ativos')
+  const [modalInativosAberto, setModalInativosAberto] = useState(false)
+  const [filtroArtesaoInativos, setFiltroArtesaoInativos] = useState('')
 
   const [modalAberto, setModalAberto] = useState(false)
   const [modalVariacoesAberto, setModalVariacoesAberto] = useState(false)
@@ -1592,6 +1595,93 @@ ${chunk.join('\n')}
     })
   }, [produtos, busca, filtroStatus])
 
+  const produtosInativos = useMemo(() => {
+    return produtos
+      .filter((p) => p.ativo === 0)
+      .filter((p) => !filtroArtesaoInativos || String(p.artesao_id) === filtroArtesaoInativos)
+      .sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'))
+  }, [produtos, filtroArtesaoInativos])
+
+  const totaisInativos = useMemo(() => {
+    return produtosInativos.reduce(
+      (acc, p) => {
+        const est = Number(p.estoque) || 0
+        acc.estoque += est
+        acc.custo += est * (Number(p.preco_custo) || 0)
+        return acc
+      },
+      { estoque: 0, custo: 0 }
+    )
+  }, [produtosInativos])
+
+  function nomeFornecedorProduto(p) {
+    return rotuloNomeFantasia(p.artesao_nome_fantasia, p.artesao_razao_social, p.artesao_nome) || '—'
+  }
+
+  async function salvarPdfInativos() {
+    const doc = new jsPDF()
+    const margin = 14
+    let y = 18
+    doc.setFontSize(16)
+    doc.text('Relatório de Produtos Inativos', margin, y)
+    y += 7
+    doc.setFontSize(10)
+    doc.setTextColor(80, 80, 80)
+    const fornecedorSel = artesoes.find((a) => String(a.id) === filtroArtesaoInativos)
+    doc.text(
+      `Fornecedor: ${fornecedorSel ? rotuloNomeFantasia(fornecedorSel.nome_fantasia, fornecedorSel.razao_social, fornecedorSel.nome) : 'Todos'}  ·  Gerado em ${new Date().toLocaleString('pt-BR')}`,
+      margin,
+      y
+    )
+    y += 10
+    doc.setTextColor(0, 0, 0)
+    const col = { nome: margin, codigo: 82, fornecedor: 114, estoque: 160, custo: 178 }
+    const cabecalho = () => {
+      doc.setFont('helvetica', 'bold')
+      doc.text('Produto', col.nome, y)
+      doc.text('Código', col.codigo, y)
+      doc.text('Fornecedor', col.fornecedor, y)
+      doc.text('Estoque', col.estoque, y)
+      doc.text('Custo', col.custo, y)
+      doc.setFont('helvetica', 'normal')
+      y += 6
+    }
+    cabecalho()
+    const corta = (t, max) => doc.splitTextToSize(String(t || ''), max)[0] || ''
+    for (const p of produtosInativos) {
+      if (y > 280) {
+        doc.addPage()
+        y = 18
+        cabecalho()
+      }
+      const nome = p.variacao ? `${p.nome} (${p.variacao})` : p.nome
+      doc.text(corta(nome, 66), col.nome, y)
+      doc.text(corta(p.codigo_barras || '—', 30), col.codigo, y)
+      doc.text(corta(nomeFornecedorProduto(p), 44), col.fornecedor, y)
+      doc.text(String(Number(p.estoque) || 0), col.estoque, y)
+      doc.text(formatarMoeda(Number(p.preco_custo) || 0), col.custo, y)
+      y += 6
+    }
+    y += 4
+    doc.setFont('helvetica', 'bold')
+    doc.text(
+      `Total: ${produtosInativos.length} produto(s) · ${totaisInativos.estoque} un. em estoque · ${formatarMoeda(totaisInativos.custo)} em custo`,
+      margin,
+      y
+    )
+    const base64 = doc.output('datauristring').split(',')[1]
+    const filename = `produtos-inativos-${new Date().toISOString().slice(0, 10)}.pdf`
+    try {
+      const result = await window.electronAPI?.salvarRelatorioPDF?.(base64, filename)
+      if (result?.canceled) return
+      if (result?.ok) mostrarToast('PDF salvo com sucesso.', 'success')
+      else mostrarToast('Erro ao salvar PDF.', 'error')
+    } catch (err) {
+      console.error('[Produtos] Erro ao salvar PDF de inativos:', err)
+      mostrarToast('Erro ao salvar PDF.', 'error')
+    }
+  }
+
   const resumoCatalogo = useMemo(() => {
     const cadastrados = produtos.length
     const estoqueTotal = produtos.reduce((acc, p) => acc + (Number(p.estoque) || 0), 0)
@@ -1794,6 +1884,9 @@ ${chunk.join('\n')}
             </button>
             <button type="button" className="produtos-btn-secondary" onClick={abrirModalEtiquetas}>
                 Etiquetas
+            </button>
+            <button type="button" className="produtos-btn-secondary" onClick={() => setModalInativosAberto(true)}>
+                Relatório de inativos
             </button>
           </div>
         </div>
@@ -3110,6 +3203,75 @@ ${chunk.join('\n')}
               >
                 {juntar.salvando ? 'Juntando...' : 'Juntar'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {modalInativosAberto && (
+        <div className="modal-overlay" onClick={() => setModalInativosAberto(false)}>
+          <div className="modal-content modal-inativos" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Relatório de produtos inativos</h3>
+              <button type="button" className="modal-close" onClick={() => setModalInativosAberto(false)} aria-label="Fechar">
+                ×
+              </button>
+            </div>
+            <div className="inativos-filtros">
+              <select
+                className="filtro-status-select"
+                value={filtroArtesaoInativos}
+                onChange={(e) => setFiltroArtesaoInativos(e.target.value)}
+                aria-label="Filtrar por fornecedor"
+              >
+                <option value="">Todos os fornecedores</option>
+                {artesoes.map((a) => (
+                  <option key={a.id} value={String(a.id)}>
+                    {rotuloNomeFantasia(a.nome_fantasia, a.razao_social, a.nome)}
+                  </option>
+                ))}
+              </select>
+              <span className="inativos-resumo">
+                {produtosInativos.length} produto(s) · {totaisInativos.estoque} un. · {formatarMoeda(totaisInativos.custo)} em custo
+              </span>
+              <button
+                type="button"
+                className="produtos-btn-primary"
+                onClick={salvarPdfInativos}
+                disabled={produtosInativos.length === 0}
+              >
+                Salvar PDF
+              </button>
+            </div>
+            <div className="inativos-tabela-wrap">
+              {produtosInativos.length === 0 ? (
+                <p className="inativos-vazio">Nenhum produto inativo.</p>
+              ) : (
+                <table className="inativos-tabela">
+                  <thead>
+                    <tr>
+                      <th>Produto</th>
+                      <th>Código</th>
+                      <th>Fornecedor</th>
+                      <th>Estoque</th>
+                      <th>Custo</th>
+                      <th>Venda</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {produtosInativos.map((p) => (
+                      <tr key={p.id}>
+                        <td>{p.nome}{p.variacao ? ` (${p.variacao})` : ''}</td>
+                        <td>{p.codigo_barras || '—'}</td>
+                        <td>{nomeFornecedorProduto(p)}</td>
+                        <td>{Number(p.estoque) || 0}</td>
+                        <td>{formatarMoeda(Number(p.preco_custo) || 0)}</td>
+                        <td>{formatarMoeda(Number(p.preco_venda) || 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           </div>
         </div>

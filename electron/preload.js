@@ -129,17 +129,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     invoke('listar-produtos-mais-vendidos-por-periodo', dataInicio, dataFim),
 
   // Relatórios
-  obterResumoVendasPeriodo: (dataInicio, dataFim, artesaoId) =>
-    invoke('obter-resumo-vendas-periodo', dataInicio, dataFim, artesaoId),
-  obterVendasPorDia: (dataInicio, dataFim, artesaoId) =>
-    invoke('obter-vendas-por-dia', dataInicio, dataFim, artesaoId),
+  obterResumoVendasPeriodo: (dataInicio, dataFim, artesaoId, opcoes) =>
+    invoke('obter-resumo-vendas-periodo', dataInicio, dataFim, artesaoId, opcoes),
+  obterVendasPorDia: (dataInicio, dataFim, artesaoId, opcoes) =>
+    invoke('obter-vendas-por-dia', dataInicio, dataFim, artesaoId, opcoes),
   obterTotalVendasHoje: () => invoke('obter-total-vendas-hoje'),
   obterLucroPeriodo: (dataInicio, dataFim) => invoke('obter-lucro-periodo', dataInicio, dataFim),
   listarProdutosMaisVendidosPorPeriodoEArtesao: (dataInicio, dataFim, artesaoId) =>
     invoke('listar-produtos-mais-vendidos-por-periodo-e-artesao', dataInicio, dataFim, artesaoId),
-  contarProdutosPorArtesao: (artesaoId) => invoke('contar-produtos-por-artesao', artesaoId),
-  obterRelatorioCustoVendasPeriodo: (dataInicio, dataFim, artesaoId) =>
-    invoke('obter-relatorio-custo-vendas-periodo', dataInicio, dataFim, artesaoId),
+  contarProdutosPorArtesao: (artesaoId, opcoes) => invoke('contar-produtos-por-artesao', artesaoId, opcoes),
+  obterRelatorioCustoVendasPeriodo: (dataInicio, dataFim, artesaoId, opcoes) =>
+    invoke('obter-relatorio-custo-vendas-periodo', dataInicio, dataFim, artesaoId, opcoes),
   obterTotaisPagamentosPorPeriodo: (dataInicio, dataFim) =>
     invoke('obter-totais-pagamentos-por-periodo', dataInicio, dataFim),
 

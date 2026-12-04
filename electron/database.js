@@ -1892,8 +1892,24 @@ function listarProdutosMaisVendidosPorPeriodo(dataInicio, dataFim) {
  * @param {number|null} artesaoId - ID do artesão ou null para todos
  * @returns {{ totalVendas: number, qtdVendas: number, qtdItens: number, ticketMedio: number }}
  */
-function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
-  if (artesaoId == null) {
+/** Filtro opcional dos relatórios: `excluirInativos` ignora itens de produtos inativos. */
+function sqlFiltroProdutoAtivo(opcoes) {
+  return opcoes && opcoes.excluirInativos ? ' AND COALESCE(p.ativo, 1) = 1' : ''
+}
+
+/** Condição de fornecedor + ativo para consultas por item (alias `p`). Retorna { sql, params }. */
+function filtroItensRelatorio(artesaoId, opcoes) {
+  let sql = sqlFiltroProdutoAtivo(opcoes)
+  const params = []
+  if (artesaoId != null) {
+    sql += ' AND p.artesao_id = ?'
+    params.push(artesaoId)
+  }
+  return { sql, params }
+}
+
+function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null, opcoes = {}) {
+  if (artesaoId == null && !opcoes?.excluirInativos) {
     const row = db.prepare(`
       SELECT
         COALESCE(SUM(v.valor_total), 0) as total_vendas,
@@ -1914,6 +1930,7 @@ function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
     return { totalVendas, qtdVendas, qtdItens, ticketMedio }
   }
 
+  const filtro = filtroItensRelatorio(artesaoId, opcoes)
   const row = db.prepare(`
     SELECT
       COALESCE(SUM(vi.preco_unitario * vi.quantidade), 0) as total_vendas,
@@ -1923,9 +1940,8 @@ function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
     JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     WHERE vi.deleted_at IS NULL
-      AND date(v.data) >= date(?) AND date(v.data) <= date(?)
-      AND p.artesao_id = ?
-  `).get(dataInicio, dataFim, artesaoId)
+      AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtro.sql}
+  `).get(dataInicio, dataFim, ...filtro.params)
   const totalVendas = row.total_vendas ?? 0
   const qtdVendas = row.qtd_vendas ?? 0
   const qtdItens = row.qtd_itens ?? 0
@@ -1940,8 +1956,8 @@ function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
  * @param {number|null} artesaoId - ID do artesão ou null para todos
  * @returns {Array<{ data: string, valorTotal: number, qtdItens: number }>}
  */
-function obterVendasPorDia(dataInicio, dataFim, artesaoId = null) {
-  if (artesaoId == null) {
+function obterVendasPorDia(dataInicio, dataFim, artesaoId = null, opcoes = {}) {
+  if (artesaoId == null && !opcoes?.excluirInativos) {
     return db.prepare(`
       SELECT
         date(v.data) as data,
@@ -1957,6 +1973,7 @@ function obterVendasPorDia(dataInicio, dataFim, artesaoId = null) {
     `).all(dataInicio, dataFim)
   }
 
+  const filtro = filtroItensRelatorio(artesaoId, opcoes)
   return db.prepare(`
     SELECT
       date(v.data) as data,
@@ -1966,11 +1983,10 @@ function obterVendasPorDia(dataInicio, dataFim, artesaoId = null) {
     JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     WHERE vi.deleted_at IS NULL
-      AND date(v.data) >= date(?) AND date(v.data) <= date(?)
-      AND p.artesao_id = ?
+      AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtro.sql}
     GROUP BY date(v.data)
     ORDER BY date(v.data) ASC
-  `).all(dataInicio, dataFim, artesaoId)
+  `).all(dataInicio, dataFim, ...filtro.params)
 }
 
 /**
@@ -2050,9 +2066,9 @@ function listarProdutosMaisVendidosPorPeriodoEArtesao(dataInicio, dataFim, artes
  * @param {number} artesaoId
  * @returns {number}
  */
-function contarProdutosPorArtesao(artesaoId) {
+function contarProdutosPorArtesao(artesaoId, opcoes = {}) {
   const row = db.prepare(`
-    SELECT COUNT(*) as total FROM produtos WHERE artesao_id = ?
+    SELECT COUNT(*) as total FROM produtos p WHERE p.artesao_id = ?${sqlFiltroProdutoAtivo(opcoes)}
   `).get(artesaoId)
   return row?.total ?? 0
 }
@@ -2065,7 +2081,8 @@ function contarProdutosPorArtesao(artesaoId) {
  * @param {number|null} artesaoId - ID do artesão ou null para todos
  * @returns {{ totalVendas: number, totalCusto: number, produtos: Array }}
  */
-function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
+function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null, opcoes = {}) {
+  const filtroAtivo = sqlFiltroProdutoAtivo(opcoes)
   const custoSnapshotExpr = 'ROUND(COALESCE(vi.preco_custo_unitario, p.preco_custo), 2)'
 
   if (artesaoId == null) {
@@ -2077,7 +2094,7 @@ function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null)
       JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
       JOIN produtos p ON p.id = vi.produto_id
       WHERE vi.deleted_at IS NULL
-        AND date(v.data) >= date(?) AND date(v.data) <= date(?)
+        AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtroAtivo}
     `).get(dataInicio, dataFim)
     const produtos = db.prepare(`
       SELECT
@@ -2094,7 +2111,7 @@ function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null)
       JOIN produtos p ON p.id = vi.produto_id
       LEFT JOIN artesoes a ON a.id = p.artesao_id
       WHERE vi.deleted_at IS NULL
-        AND date(v.data) >= date(?) AND date(v.data) <= date(?)
+        AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtroAtivo}
       GROUP BY vi.produto_id, ${custoSnapshotExpr}
       ORDER BY p.nome, preco_custo
     `).all(dataInicio, dataFim)
@@ -2113,7 +2130,7 @@ function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null)
     JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     WHERE vi.deleted_at IS NULL
-      AND date(v.data) >= date(?) AND date(v.data) <= date(?)
+      AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtroAtivo}
       AND p.artesao_id = ?
   `).get(dataInicio, dataFim, artesaoId)
   const produtos = db.prepare(`
@@ -2131,7 +2148,7 @@ function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null)
     JOIN produtos p ON p.id = vi.produto_id
     LEFT JOIN artesoes a ON a.id = p.artesao_id
     WHERE vi.deleted_at IS NULL
-      AND date(v.data) >= date(?) AND date(v.data) <= date(?)
+      AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtroAtivo}
       AND p.artesao_id = ?
     GROUP BY vi.produto_id, ${custoSnapshotExpr}
     ORDER BY p.nome, preco_custo

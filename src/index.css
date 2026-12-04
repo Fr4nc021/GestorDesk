@@ -5819,3 +5819,13 @@ button.caixa-btn-filtro-periodo {
   border-top: 1px solid #e0e0e0;
   padding: 12px 0;
 }
+
+/* Relatório de produtos inativos (aba Produtos) */
+.modal-content.modal-inativos { width: min(960px, 94vw); max-height: 88vh; display: flex; flex-direction: column; }
+.inativos-filtros { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.inativos-resumo { flex: 1; color: var(--text-secondary, #666); font-size: 0.9rem; }
+.inativos-tabela-wrap { overflow: auto; flex: 1; }
+.inativos-tabela { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.inativos-tabela th, .inativos-tabela td { padding: 8px 10px; border-bottom: 1px solid rgba(0,0,0,0.08); text-align: left; }
+.inativos-tabela th { position: sticky; top: 0; background: var(--bg-card, #fff); font-weight: 600; }
+.inativos-vazio { padding: 24px; text-align: center; color: var(--text-secondary, #666); }
