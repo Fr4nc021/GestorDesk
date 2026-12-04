@@ -57,6 +57,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   excluirNotaEntrada: (id) => invoke('excluir-nota-entrada', id),
   corrigirItemNotaEntrada: (dados) => invoke('corrigir-item-nota-entrada', dados),
   juntarProdutos: (dados) => invoke('juntar-produtos', dados),
+  notasEntradaEstoqueManual: () => invoke('notas-entrada-estoque-manual'),
+  definirNotasEntradaEstoqueManual: (ativo) => invoke('definir-notas-entrada-estoque-manual', ativo),
   listarVinculosNotaEntrada: (artesaoId) => invoke('listar-vinculos-nota-entrada', artesaoId),
   registrarDevolucaoArtesao: (dados) => invoke('registrar-devolucao-artesao', dados),
   registrarDevolucaoArtesaoAvulsa: (dados) => invoke('registrar-devolucao-artesao-avulsa', dados),
@@ -111,6 +113,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listarVendasPorPeriodoEArtesao: (dataInicio, dataFim, artesaoId) =>
     invoke('listar-vendas-por-periodo-e-artesao', dataInicio, dataFim, artesaoId),
   excluirVenda: (id) => invoke('excluir-venda', id),
+  listarVendasCanceladasPendentes: () => invoke('listar-vendas-canceladas-pendentes'),
+  resolverVendaCancelada: (vendaId, devolverEstoque) => invoke('resolver-venda-cancelada', vendaId, devolverEstoque),
   obterVendaParaEdicao: (id) => invoke('obter-venda-para-edicao', id),
   atualizarVenda: (id, data) => invoke('atualizar-venda', id, data),
   salvarRelatorioPDF: (pdfBase64, filename) => invoke('salvar-relatorio-pdf', pdfBase64, filename),
@@ -125,17 +129,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     invoke('listar-produtos-mais-vendidos-por-periodo', dataInicio, dataFim),
 
   // Relatórios
-  obterResumoVendasPeriodo: (dataInicio, dataFim, artesaoId) =>
-    invoke('obter-resumo-vendas-periodo', dataInicio, dataFim, artesaoId),
-  obterVendasPorDia: (dataInicio, dataFim, artesaoId) =>
-    invoke('obter-vendas-por-dia', dataInicio, dataFim, artesaoId),
+  obterResumoVendasPeriodo: (dataInicio, dataFim, artesaoId, opcoes) =>
+    invoke('obter-resumo-vendas-periodo', dataInicio, dataFim, artesaoId, opcoes),
+  obterVendasPorDia: (dataInicio, dataFim, artesaoId, opcoes) =>
+    invoke('obter-vendas-por-dia', dataInicio, dataFim, artesaoId, opcoes),
   obterTotalVendasHoje: () => invoke('obter-total-vendas-hoje'),
   obterLucroPeriodo: (dataInicio, dataFim) => invoke('obter-lucro-periodo', dataInicio, dataFim),
   listarProdutosMaisVendidosPorPeriodoEArtesao: (dataInicio, dataFim, artesaoId) =>
     invoke('listar-produtos-mais-vendidos-por-periodo-e-artesao', dataInicio, dataFim, artesaoId),
-  contarProdutosPorArtesao: (artesaoId) => invoke('contar-produtos-por-artesao', artesaoId),
-  obterRelatorioCustoVendasPeriodo: (dataInicio, dataFim, artesaoId) =>
-    invoke('obter-relatorio-custo-vendas-periodo', dataInicio, dataFim, artesaoId),
+  contarProdutosPorArtesao: (artesaoId, opcoes) => invoke('contar-produtos-por-artesao', artesaoId, opcoes),
+  obterRelatorioCustoVendasPeriodo: (dataInicio, dataFim, artesaoId, opcoes) =>
+    invoke('obter-relatorio-custo-vendas-periodo', dataInicio, dataFim, artesaoId, opcoes),
   obterTotaisPagamentosPorPeriodo: (dataInicio, dataFim) =>
     invoke('obter-totais-pagamentos-por-periodo', dataInicio, dataFim),
 

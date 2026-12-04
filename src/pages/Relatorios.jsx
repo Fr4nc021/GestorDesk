@@ -315,6 +315,7 @@ export default function Relatorios() {
   const [aluguelInput, setAluguelInput] = useState('')
   const [dadosLoja, setDadosLoja] = useState(null)
   const [incluirValorVenda, setIncluirValorVenda] = useState(false)
+  const [excluirInativos, setExcluirInativos] = useState(false)
   const [incluirValorVendaProdutos, setIncluirValorVendaProdutos] = useState(false)
   const [relatorioCustoVendasArtesao, setRelatorioCustoVendasArtesao] = useState(null)
   const [custoOverrides, setCustoOverrides] = useState({})
@@ -509,21 +510,22 @@ export default function Relatorios() {
 
       if (aba === TAB_GERAL || aba === TAB_ARTESAO) {
         const filtroArtesao = aba === TAB_ARTESAO ? artesaoId : null
+        const opcoes = { excluirInativos: aba === TAB_ARTESAO && excluirInativos }
         promessasCarregamento.push(
-          api.obterResumoVendasPeriodo(dataInicio, dataFim, filtroArtesao).then(setResumo),
-          api.obterVendasPorDia(dataInicio, dataFim, filtroArtesao).then(vendasDia => {
+          api.obterResumoVendasPeriodo(dataInicio, dataFim, filtroArtesao, opcoes).then(setResumo),
+          api.obterVendasPorDia(dataInicio, dataFim, filtroArtesao, opcoes).then(vendasDia => {
             setVendasPorDia(vendasDia || [])
           }),
-          api.obterResumoVendasPeriodo(hoje, hoje, filtroArtesao).then(setTotalHoje)
+          api.obterResumoVendasPeriodo(hoje, hoje, filtroArtesao, opcoes).then(setTotalHoje)
         )
         if (aba === TAB_ARTESAO && artesaoId) {
-          promessasCarregamento.push(api.contarProdutosPorArtesao(artesaoId).then(setProdutosCadastrados))
+          promessasCarregamento.push(api.contarProdutosPorArtesao(artesaoId, opcoes).then(setProdutosCadastrados))
         } else {
           setProdutosCadastrados(0)
         }
         if (aba === TAB_ARTESAO) {
           promessasCarregamento.push(
-            api.obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null).then(rel => {
+            api.obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null, { excluirInativos }).then(rel => {
               if (!cancelled) setRelatorioCustoVendasArtesao(rel || null)
             })
           )
@@ -575,7 +577,7 @@ export default function Relatorios() {
       cancelled = true
       setCarregando(false)
     }
-  }, [aba, dataInicio, dataFim, artesaoId, hoje])
+  }, [aba, dataInicio, dataFim, artesaoId, hoje, excluirInativos])
 
   useEffect(() => {
     if (aba !== TAB_ARTESAO) {
@@ -966,7 +968,12 @@ export default function Relatorios() {
       margin,
       y
     )
-    y += 15
+    y += 6
+    if (excluirInativos) {
+      doc.text('Produtos inativos excluídos', margin, y)
+      y += 6
+    }
+    y += 9
 
     doc.setTextColor(0, 0, 0)
 
@@ -1532,6 +1539,19 @@ export default function Relatorios() {
                   onChange={e => setIncluirValorVenda(e.target.checked)}
                 />
                 Incluir valor de venda
+              </label>
+            </div>
+          )}
+          {aba === TAB_ARTESAO && (
+            <div className="relatorios-field relatorios-field-check">
+              <label className="relatorios-check-label" htmlFor="rel-excluir-inativos">
+                <input
+                  id="rel-excluir-inativos"
+                  type="checkbox"
+                  checked={excluirInativos}
+                  onChange={e => setExcluirInativos(e.target.checked)}
+                />
+                Excluir produtos inativos
               </label>
             </div>
           )}

@@ -472,6 +472,10 @@ try {
   if (!tabelaTemColuna(db, 'vendas', 'troco')) {
     db.exec(`ALTER TABLE vendas ADD COLUMN troco REAL DEFAULT 0`)
   }
+  // Marca a venda cujo cupom foi cancelado e cujas peças já voltaram ao estoque (evita estorno duplo).
+  if (!tabelaTemColuna(db, 'vendas', 'estoque_estornado_em')) {
+    db.exec(`ALTER TABLE vendas ADD COLUMN estoque_estornado_em TEXT`)
+  }
 } catch (_) {}
 
 // Notas de entrada (XML de NF-e do fornecedor). Sincronizadas entre os PCs (ver migração abaixo).
@@ -534,7 +538,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     devolucao_id INTEGER NOT NULL,
     nota_item_id INTEGER NOT NULL,
-    produto_id INTEGER NOT NULL,
+    produto_id INTEGER,
     quantidade INTEGER NOT NULL,
     valor_unitario REAL NOT NULL DEFAULT 0,
     FOREIGN KEY (devolucao_id) REFERENCES devolucoes_artesao(id),
@@ -706,6 +710,45 @@ try {
   renumerarNotasEntradaParaSync()
 } catch (err) {
   console.error('[DB] Erro ao preparar notas de entrada para sincronização:', err?.message || err)
+}
+
+// Devolução de item de nota sem produto vinculado (estoque manual): produto_id passa a aceitar NULL.
+try {
+  const coluna = db.prepare('PRAGMA table_info(devolucoes_artesao_itens)').all().find((c) => c.name === 'produto_id')
+  if (coluna?.notnull) {
+    const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'devolucoes_artesao_itens'").get()
+    const novoSql = sql
+      .replace(/produto_id\s+INTEGER\s+NOT\s+NULL/i, 'produto_id INTEGER')
+      .replace(/CREATE TABLE\s+(IF NOT EXISTS\s+)?"?devolucoes_artesao_itens"?/i, 'CREATE TABLE devolucoes_artesao_itens_novo')
+    const colunas = db.prepare('PRAGMA table_info(devolucoes_artesao_itens)').all().map((c) => c.name).join(', ')
+    db.pragma('foreign_keys = OFF')
+    try {
+      db.transaction(() => {
+        db.exec(novoSql)
+        db.exec(`INSERT INTO devolucoes_artesao_itens_novo (${colunas}) SELECT ${colunas} FROM devolucoes_artesao_itens`)
+        db.exec('DROP TABLE devolucoes_artesao_itens')
+        db.exec('ALTER TABLE devolucoes_artesao_itens_novo RENAME TO devolucoes_artesao_itens')
+      })()
+    } finally {
+      db.pragma('foreign_keys = ON')
+    }
+  }
+} catch (err) {
+  console.error('[DB] Erro ao permitir devolução sem produto:', err?.message || err)
+}
+
+/** Notas de entrada não lançam estoque: a pessoa dá a entrada manual e o vínculo com produto é opcional. */
+function notasEntradaEstoqueManual() {
+  const row = db.prepare("SELECT valor FROM configuracoes WHERE chave = 'notas_entrada_estoque_manual'").get()
+  return row ? row.valor === '1' : true
+}
+
+function definirNotasEntradaEstoqueManual(ativo) {
+  db.prepare(`
+    INSERT INTO configuracoes (chave, valor) VALUES ('notas_entrada_estoque_manual', ?)
+    ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor
+  `).run(ativo ? '1' : '0')
+  return { ativo: Boolean(ativo) }
 }
 
 /** Troca os ids sequenciais antigos (1, 2, 3…) por ids únicos, levando junto as referências. */
@@ -1381,12 +1424,13 @@ function atribuirSequenciaPagamentosCaixa(rows) {
 const SQL_NOTA_STATUS_VENDA = `(SELECT n.status FROM notas_fiscais n WHERE n.venda_id = v.id ORDER BY n.id DESC LIMIT 1)`
 
 /** Venda cuja última NF-e/NFC-e não está cancelada (ou que ainda não tem nota). */
-const SQL_VENDA_SEM_NF_CANCELADA = `NOT EXISTS (
+const sqlVendaSemNfCancelada = (alias) => `NOT EXISTS (
       SELECT 1 FROM notas_fiscais n
-      WHERE n.venda_id = v.id
-        AND n.id = (SELECT MAX(t.id) FROM notas_fiscais t WHERE t.venda_id = v.id)
+      WHERE n.venda_id = ${alias}.id
+        AND n.id = (SELECT MAX(t.id) FROM notas_fiscais t WHERE t.venda_id = ${alias}.id)
         AND n.status = 'cancelado'
     )`
+const SQL_VENDA_SEM_NF_CANCELADA = sqlVendaSemNfCancelada('v')
 
 const SQL_PAGAMENTOS_CAIXA_BASE = `
     SELECT
@@ -1478,7 +1522,7 @@ function listarVendasPorPeriodo(dataInicio, dataFim) {
     FROM vendas v
     LEFT JOIN vendas_itens vi ON vi.venda_id = v.id AND vi.deleted_at IS NULL
     LEFT JOIN produtos p ON p.id = vi.produto_id
-    WHERE v.deleted_at IS NULL
+    WHERE v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
       AND date(v.data) >= date(?) AND date(v.data) <= date(?)
     GROUP BY v.id
     ORDER BY v.data DESC
@@ -1499,7 +1543,7 @@ function listarVendasPorPeriodoEArtesao(dataInicio, dataFim, artesaoId = null) {
     FROM vendas v
     LEFT JOIN vendas_itens vi ON vi.venda_id = v.id AND vi.deleted_at IS NULL
     LEFT JOIN produtos p ON p.id = vi.produto_id
-    WHERE v.deleted_at IS NULL
+    WHERE v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
       AND date(v.data) >= date(?) AND date(v.data) <= date(?)
   `
   if (artesaoId == null) {
@@ -1556,6 +1600,81 @@ function excluirVenda(id) {
     softDeleteVenda.run(id)
   })()
   return { id }
+}
+
+/**
+ * Cupom da venda cancelado na SEFAZ: devolve as peças ao estoque uma única vez.
+ * A venda fica registrada (o cupom cancelado aponta para ela), mas sai dos relatórios
+ * pelo filtro SQL_VENDA_SEM_NF_CANCELADA.
+ */
+function estornarEstoqueVendaCancelada(vendaId) {
+  const venda = db.prepare('SELECT id, estoque_estornado_em FROM vendas WHERE id = ? AND deleted_at IS NULL').get(vendaId)
+  if (!venda || venda.estoque_estornado_em) return { id: vendaId, estornado: false }
+  const itens = db.prepare(
+    'SELECT produto_id, quantidade FROM vendas_itens WHERE venda_id = ? AND deleted_at IS NULL',
+  ).all(vendaId)
+  const updateEstoque = db.prepare(`UPDATE produtos SET estoque = estoque + ?, sync_status = 'pending' WHERE id = ?`)
+  const insertMov = db.prepare(`
+    INSERT INTO movimentacoes_estoque (produto_id, tipo, quantidade, origem, data)
+    VALUES (?, 'entrada', ?, 'cancelamento_cupom', datetime('now', 'localtime'))
+  `)
+  db.transaction(() => {
+    for (const item of itens) {
+      assertUmaLinhaProdutoEstoque(
+        updateEstoque.run(item.quantidade, item.produto_id),
+        item.produto_id,
+        'Devolução de estoque (cupom cancelado)',
+      )
+      insertMov.run(item.produto_id, item.quantidade)
+    }
+    db.prepare(
+      "UPDATE vendas SET estoque_estornado_em = datetime('now', 'localtime'), sync_status = 'pending' WHERE id = ?",
+    ).run(vendaId)
+  })()
+  return { id: vendaId, estornado: true }
+}
+
+/**
+ * Revisão de cupons cancelados antes do estorno automático: vendas com o último cupom
+ * cancelado cujas peças ainda não voltaram ao estoque. Para cada item mostra o estoque atual
+ * e as entradas lançadas depois do cancelamento, para a usuária ver se já ajustou à mão.
+ */
+function listarVendasCanceladasPendentes() {
+  const vendas = db.prepare(`
+    SELECT v.id, v.data, v.valor_total, n.numero as nota_numero, n.cancelada_em, n.justificativa_cancelamento
+    FROM vendas v
+    JOIN notas_fiscais n ON n.id = (SELECT MAX(t.id) FROM notas_fiscais t WHERE t.venda_id = v.id)
+    WHERE v.deleted_at IS NULL AND v.estoque_estornado_em IS NULL AND n.status = 'cancelado'
+    ORDER BY v.data DESC
+  `).all()
+  const itensStmt = db.prepare(`
+    SELECT vi.produto_id, vi.quantidade, p.nome, p.variacao, p.codigo_barras, p.estoque as estoque_atual,
+      (SELECT COALESCE(SUM(m.quantidade), 0) FROM movimentacoes_estoque m
+        WHERE m.produto_id = vi.produto_id AND m.tipo = 'entrada' AND m.deleted_at IS NULL
+          AND m.origem NOT IN ('estorno', 'cancelamento_cupom')
+          AND m.data >= datetime(?, 'localtime')) as entradas_depois
+    FROM vendas_itens vi
+    JOIN produtos p ON p.id = vi.produto_id
+    WHERE vi.venda_id = ? AND vi.deleted_at IS NULL
+  `)
+  return vendas.map((v) => ({ ...v, itens: itensStmt.all(v.cancelada_em || v.data, v.id) }))
+}
+
+/** Resolve uma venda da revisão: devolve as peças ao estoque ou só marca como já ajustada. */
+function resolverVendaCancelada(vendaId, devolverEstoque) {
+  const nota = ultimaNotaFiscalDaVenda(vendaId)
+  if (!nota || nota.status !== 'cancelado') throw new Error('O cupom desta venda não está cancelado.')
+  if (devolverEstoque) {
+    const r = estornarEstoqueVendaCancelada(vendaId)
+    if (!r.estornado) throw new Error('Esta venda já foi resolvida.')
+    return r
+  }
+  const r = db.prepare(`
+    UPDATE vendas SET estoque_estornado_em = datetime('now', 'localtime'), sync_status = 'pending'
+    WHERE id = ? AND deleted_at IS NULL AND estoque_estornado_em IS NULL
+  `).run(vendaId)
+  if (r.changes === 0) throw new Error('Esta venda já foi resolvida.')
+  return { id: vendaId, estornado: false }
 }
 
 /** Carrega venda ativa com itens e pagamentos para reabrir no PDV. */
@@ -1730,7 +1849,7 @@ function listarProdutosMaisVendidos() {
   return db.prepare(`
     SELECT p.id, p.nome, p.codigo_barras, p.estoque, p.variacao, SUM(vi.quantidade) as total_vendido
     FROM vendas_itens vi
-    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     WHERE vi.deleted_at IS NULL
     GROUP BY vi.produto_id
@@ -1752,7 +1871,7 @@ function listarProdutosMaisVendidosPorPeriodo(dataInicio, dataFim) {
   return db.prepare(`
     SELECT p.id, p.nome, p.codigo_barras, p.estoque, p.variacao, p.artesao_id, a.nome as artesao_nome, a.nome_fantasia as artesao_nome_fantasia, SUM(vi.quantidade) as total_vendido
     FROM vendas_itens vi
-    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     LEFT JOIN artesoes a ON a.id = p.artesao_id
     WHERE vi.deleted_at IS NULL
@@ -1773,19 +1892,35 @@ function listarProdutosMaisVendidosPorPeriodo(dataInicio, dataFim) {
  * @param {number|null} artesaoId - ID do artesão ou null para todos
  * @returns {{ totalVendas: number, qtdVendas: number, qtdItens: number, ticketMedio: number }}
  */
-function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
-  if (artesaoId == null) {
+/** Filtro opcional dos relatórios: `excluirInativos` ignora itens de produtos inativos. */
+function sqlFiltroProdutoAtivo(opcoes) {
+  return opcoes && opcoes.excluirInativos ? ' AND COALESCE(p.ativo, 1) = 1' : ''
+}
+
+/** Condição de fornecedor + ativo para consultas por item (alias `p`). Retorna { sql, params }. */
+function filtroItensRelatorio(artesaoId, opcoes) {
+  let sql = sqlFiltroProdutoAtivo(opcoes)
+  const params = []
+  if (artesaoId != null) {
+    sql += ' AND p.artesao_id = ?'
+    params.push(artesaoId)
+  }
+  return { sql, params }
+}
+
+function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null, opcoes = {}) {
+  if (artesaoId == null && !opcoes?.excluirInativos) {
     const row = db.prepare(`
       SELECT
         COALESCE(SUM(v.valor_total), 0) as total_vendas,
         COUNT(DISTINCT v.id) as qtd_vendas,
         COALESCE((SELECT SUM(vi.quantidade) FROM vendas_itens vi
-          JOIN vendas v2 ON v2.id = vi.venda_id AND v2.deleted_at IS NULL
+          JOIN vendas v2 ON v2.id = vi.venda_id AND v2.deleted_at IS NULL AND ${sqlVendaSemNfCancelada('v2')}
           JOIN produtos p ON p.id = vi.produto_id
           WHERE vi.deleted_at IS NULL
             AND date(v2.data) >= date(?) AND date(v2.data) <= date(?)), 0) as qtd_itens
       FROM vendas v
-      WHERE v.deleted_at IS NULL
+      WHERE v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
         AND date(v.data) >= date(?) AND date(v.data) <= date(?)
     `).get(dataInicio, dataFim, dataInicio, dataFim)
     const totalVendas = row.total_vendas ?? 0
@@ -1795,18 +1930,18 @@ function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
     return { totalVendas, qtdVendas, qtdItens, ticketMedio }
   }
 
+  const filtro = filtroItensRelatorio(artesaoId, opcoes)
   const row = db.prepare(`
     SELECT
       COALESCE(SUM(vi.preco_unitario * vi.quantidade), 0) as total_vendas,
       COUNT(DISTINCT v.id) as qtd_vendas,
       COALESCE(SUM(vi.quantidade), 0) as qtd_itens
     FROM vendas_itens vi
-    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     WHERE vi.deleted_at IS NULL
-      AND date(v.data) >= date(?) AND date(v.data) <= date(?)
-      AND p.artesao_id = ?
-  `).get(dataInicio, dataFim, artesaoId)
+      AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtro.sql}
+  `).get(dataInicio, dataFim, ...filtro.params)
   const totalVendas = row.total_vendas ?? 0
   const qtdVendas = row.qtd_vendas ?? 0
   const qtdItens = row.qtd_itens ?? 0
@@ -1821,8 +1956,8 @@ function obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
  * @param {number|null} artesaoId - ID do artesão ou null para todos
  * @returns {Array<{ data: string, valorTotal: number, qtdItens: number }>}
  */
-function obterVendasPorDia(dataInicio, dataFim, artesaoId = null) {
-  if (artesaoId == null) {
+function obterVendasPorDia(dataInicio, dataFim, artesaoId = null, opcoes = {}) {
+  if (artesaoId == null && !opcoes?.excluirInativos) {
     return db.prepare(`
       SELECT
         date(v.data) as data,
@@ -1831,27 +1966,27 @@ function obterVendasPorDia(dataInicio, dataFim, artesaoId = null) {
           (SELECT COALESCE(SUM(vi.quantidade), 0) FROM vendas_itens vi WHERE vi.venda_id = v.id AND vi.deleted_at IS NULL)
         ), 0) as qtd_itens
       FROM vendas v
-      WHERE v.deleted_at IS NULL
+      WHERE v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
         AND date(v.data) >= date(?) AND date(v.data) <= date(?)
       GROUP BY date(v.data)
       ORDER BY date(v.data) ASC
     `).all(dataInicio, dataFim)
   }
 
+  const filtro = filtroItensRelatorio(artesaoId, opcoes)
   return db.prepare(`
     SELECT
       date(v.data) as data,
       COALESCE(SUM(vi.preco_unitario * vi.quantidade), 0) as valor_total,
       COALESCE(SUM(vi.quantidade), 0) as qtd_itens
     FROM vendas_itens vi
-    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     WHERE vi.deleted_at IS NULL
-      AND date(v.data) >= date(?) AND date(v.data) <= date(?)
-      AND p.artesao_id = ?
+      AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtro.sql}
     GROUP BY date(v.data)
     ORDER BY date(v.data) ASC
-  `).all(dataInicio, dataFim, artesaoId)
+  `).all(dataInicio, dataFim, ...filtro.params)
 }
 
 /**
@@ -1864,12 +1999,12 @@ function obterTotalVendasHoje() {
       COALESCE(SUM(v.valor_total), 0) as total_vendas,
       COUNT(v.id) as qtd_vendas,
       COALESCE((SELECT SUM(vi.quantidade) FROM vendas_itens vi
-        JOIN vendas v2 ON v2.id = vi.venda_id AND v2.deleted_at IS NULL
+        JOIN vendas v2 ON v2.id = vi.venda_id AND v2.deleted_at IS NULL AND ${sqlVendaSemNfCancelada('v2')}
         JOIN produtos p ON p.id = vi.produto_id
         WHERE vi.deleted_at IS NULL
           AND date(v2.data) = date('now', 'localtime')), 0) as qtd_itens
     FROM vendas v
-    WHERE v.deleted_at IS NULL
+    WHERE v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
       AND date(v.data) = date('now', 'localtime')
   `).get()
   return {
@@ -1893,7 +2028,7 @@ function obterLucroPeriodo(dataInicio, dataFim) {
       COALESCE(SUM(COALESCE(vi.preco_custo_unitario, p.preco_custo) * vi.quantidade), 0) as total_custo,
       COALESCE(SUM(vi.quantidade), 0) as qtd_itens
     FROM vendas_itens vi
-    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     WHERE vi.deleted_at IS NULL
       AND date(v.data) >= date(?) AND date(v.data) <= date(?)
@@ -1915,7 +2050,7 @@ function listarProdutosMaisVendidosPorPeriodoEArtesao(dataInicio, dataFim, artes
   return db.prepare(`
     SELECT p.id, p.nome, p.codigo_barras, p.estoque, p.variacao, p.artesao_id, a.nome as artesao_nome, a.nome_fantasia as artesao_nome_fantasia, SUM(vi.quantidade) as total_vendido
     FROM vendas_itens vi
-    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     LEFT JOIN artesoes a ON a.id = p.artesao_id
     WHERE vi.deleted_at IS NULL
@@ -1931,9 +2066,9 @@ function listarProdutosMaisVendidosPorPeriodoEArtesao(dataInicio, dataFim, artes
  * @param {number} artesaoId
  * @returns {number}
  */
-function contarProdutosPorArtesao(artesaoId) {
+function contarProdutosPorArtesao(artesaoId, opcoes = {}) {
   const row = db.prepare(`
-    SELECT COUNT(*) as total FROM produtos WHERE artesao_id = ?
+    SELECT COUNT(*) as total FROM produtos p WHERE p.artesao_id = ?${sqlFiltroProdutoAtivo(opcoes)}
   `).get(artesaoId)
   return row?.total ?? 0
 }
@@ -1946,7 +2081,8 @@ function contarProdutosPorArtesao(artesaoId) {
  * @param {number|null} artesaoId - ID do artesão ou null para todos
  * @returns {{ totalVendas: number, totalCusto: number, produtos: Array }}
  */
-function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null) {
+function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null, opcoes = {}) {
+  const filtroAtivo = sqlFiltroProdutoAtivo(opcoes)
   const custoSnapshotExpr = 'ROUND(COALESCE(vi.preco_custo_unitario, p.preco_custo), 2)'
 
   if (artesaoId == null) {
@@ -1955,10 +2091,10 @@ function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null)
         COALESCE(SUM(COALESCE(vi.preco_unitario, p.preco_venda) * vi.quantidade), 0) as total_vendas,
         COALESCE(SUM(COALESCE(vi.preco_custo_unitario, p.preco_custo) * vi.quantidade), 0) as total_custo
       FROM vendas_itens vi
-      JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+      JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
       JOIN produtos p ON p.id = vi.produto_id
       WHERE vi.deleted_at IS NULL
-        AND date(v.data) >= date(?) AND date(v.data) <= date(?)
+        AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtroAtivo}
     `).get(dataInicio, dataFim)
     const produtos = db.prepare(`
       SELECT
@@ -1971,11 +2107,11 @@ function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null)
         SUM(COALESCE(vi.preco_custo_unitario, p.preco_custo) * vi.quantidade) as total_custo_produto,
         SUM(COALESCE(vi.preco_unitario, p.preco_venda) * vi.quantidade) as total_venda_produto
       FROM vendas_itens vi
-      JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+      JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
       JOIN produtos p ON p.id = vi.produto_id
       LEFT JOIN artesoes a ON a.id = p.artesao_id
       WHERE vi.deleted_at IS NULL
-        AND date(v.data) >= date(?) AND date(v.data) <= date(?)
+        AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtroAtivo}
       GROUP BY vi.produto_id, ${custoSnapshotExpr}
       ORDER BY p.nome, preco_custo
     `).all(dataInicio, dataFim)
@@ -1991,10 +2127,10 @@ function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null)
       COALESCE(SUM(COALESCE(vi.preco_unitario, p.preco_venda) * vi.quantidade), 0) as total_vendas,
       COALESCE(SUM(COALESCE(vi.preco_custo_unitario, p.preco_custo) * vi.quantidade), 0) as total_custo
     FROM vendas_itens vi
-    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     WHERE vi.deleted_at IS NULL
-      AND date(v.data) >= date(?) AND date(v.data) <= date(?)
+      AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtroAtivo}
       AND p.artesao_id = ?
   `).get(dataInicio, dataFim, artesaoId)
   const produtos = db.prepare(`
@@ -2008,11 +2144,11 @@ function obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId = null)
       SUM(COALESCE(vi.preco_custo_unitario, p.preco_custo) * vi.quantidade) as total_custo_produto,
       SUM(COALESCE(vi.preco_unitario, p.preco_venda) * vi.quantidade) as total_venda_produto
     FROM vendas_itens vi
-    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL
+    JOIN vendas v ON v.id = vi.venda_id AND v.deleted_at IS NULL AND ${SQL_VENDA_SEM_NF_CANCELADA}
     JOIN produtos p ON p.id = vi.produto_id
     LEFT JOIN artesoes a ON a.id = p.artesao_id
     WHERE vi.deleted_at IS NULL
-      AND date(v.data) >= date(?) AND date(v.data) <= date(?)
+      AND date(v.data) >= date(?) AND date(v.data) <= date(?)${filtroAtivo}
       AND p.artesao_id = ?
     GROUP BY vi.produto_id, ${custoSnapshotExpr}
     ORDER BY p.nome, preco_custo
@@ -2273,6 +2409,8 @@ function importarNotaEntrada({ nota, itens, artesao_id = null, novo_artesao = nu
   const regra = TIPOS_NOTA_ENTRADA[nota.tipo]
   if (!regra) throw new Error('Tipo de nota inválido.')
   if (!Array.isArray(itens) || itens.length === 0) throw new Error('A nota não tem itens.')
+  // Estoque manual: a nota só registra itens (e vínculos, se houver); a entrada é feita à mão.
+  const lancaEstoque = regra.movimentaEstoque && !notasEntradaEstoqueManual()
 
   const insertNota = db.prepare(`
     INSERT INTO notas_entrada (
@@ -2329,7 +2467,7 @@ function importarNotaEntrada({ nota, itens, artesao_id = null, novo_artesao = nu
       nota.emitente_nome || null,
       artesaoId,
       Number(nota.valor_total) || 0,
-      regra.movimentaEstoque ? 1 : 0,
+      lancaEstoque ? 1 : 0,
       xml,
       nota.tipo === 'faturamento_consignacao' ? nota.acerto_inicio || null : null,
       nota.tipo === 'faturamento_consignacao' ? nota.acerto_fim || null : null,
@@ -2377,7 +2515,7 @@ function importarNotaEntrada({ nota, itens, artesao_id = null, novo_artesao = nu
 
       // Peça que já estava no estoque antes da importação (cadastrada no sistema antigo): só vincula, não soma.
       const somarEstoque = item.acao === 'criar' || item.somar_estoque !== false
-      const entraNoEstoque = regra.movimentaEstoque && produtoId && quantidadeEstoque > 0 && somarEstoque
+      const entraNoEstoque = lancaEstoque && produtoId && quantidadeEstoque > 0 && somarEstoque
       if (entraNoEstoque) {
         adicionarEstoque(produtoId, quantidadeEstoque, 'nfe_entrada')
         unidadesEntrada += quantidadeEstoque
@@ -2669,11 +2807,12 @@ function listarPecasDevolviveisArtesao(artesaoId) {
                 WHERE di.nota_item_id = i.id) as restante
       FROM notas_entrada_itens i
       JOIN notas_entrada n ON n.id = i.nota_id
-      JOIN produtos p ON p.id = i.produto_id
+      LEFT JOIN produtos p ON p.id = i.produto_id AND p.deleted_at IS NULL
       WHERE n.artesao_id = ? AND n.tipo = 'remessa_consignacao' AND n.deleted_at IS NULL
     )
-    WHERE restante > 0 AND produto_estoque > 0
-    ORDER BY produto_nome COLLATE NOCASE, nota_data, nota_item_id
+    -- Item sem produto vinculado (estoque manual) pode ser devolvido até a quantidade da nota.
+    WHERE restante > 0 AND (produto_nome IS NULL OR produto_estoque > 0)
+    ORDER BY COALESCE(produto_nome, descricao) COLLATE NOCASE, nota_data, nota_item_id
   `).all(Number(artesaoId))
 }
 
@@ -2685,13 +2824,13 @@ function gravarDevolucaoArtesao({ artesao_id, nota_entrada_id, itens, observacao
 
   const getItem = db.prepare(`
     SELECT i.id, i.nota_id, n.data_emissao as nota_data, i.produto_id, i.quantidade_estoque, i.quantidade,
-           i.valor_unitario, p.nome, p.estoque,
+           i.valor_unitario, COALESCE(p.nome, i.descricao) as nome, p.id as produto_existe, p.estoque,
            (SELECT COALESCE(SUM(di.quantidade), 0) FROM devolucoes_artesao_itens di
               JOIN devolucoes_artesao d ON d.id = di.devolucao_id AND d.deleted_at IS NULL
               WHERE di.nota_item_id = i.id) as devolvida
     FROM notas_entrada_itens i
     JOIN notas_entrada n ON n.id = i.nota_id AND n.deleted_at IS NULL AND n.tipo = 'remessa_consignacao'
-    JOIN produtos p ON p.id = i.produto_id
+    LEFT JOIN produtos p ON p.id = i.produto_id AND p.deleted_at IS NULL
     WHERE i.id = ? AND n.artesao_id IS ? AND (? IS NULL OR i.nota_id = ?)
   `)
   const insertDevolucao = db.prepare(`
@@ -2715,10 +2854,14 @@ function gravarDevolucaoArtesao({ artesao_id, nota_entrada_id, itens, observacao
       if (vistos.has(pedido.nota_item_id)) throw new Error('Item repetido na devolução.')
       vistos.add(pedido.nota_item_id)
       const item = getItem.get(pedido.nota_item_id, artesao_id, nota_entrada_id, nota_entrada_id)
-      if (!item) throw new Error('Item da nota não encontrado, sem produto vinculado ou de outro fornecedor.')
-      porProduto.set(item.produto_id, (porProduto.get(item.produto_id) || 0) + pedido.quantidade)
-      if (porProduto.get(item.produto_id) > Number(item.estoque)) {
-        throw new Error(`"${item.nome}": o estoque atual é ${item.estoque}.`)
+      if (!item) throw new Error('Item da nota não encontrado ou de outro fornecedor.')
+      // Sem produto vinculado: devolução só fiscal, o estoque é baixado à mão.
+      const produtoId = item.produto_existe ? item.produto_id : null
+      if (produtoId) {
+        porProduto.set(produtoId, (porProduto.get(produtoId) || 0) + pedido.quantidade)
+        if (porProduto.get(produtoId) > Number(item.estoque)) {
+          throw new Error(`"${item.nome}": o estoque atual é ${item.estoque}.`)
+        }
       }
       // Peças vinculadas sem "Somar ao estoque" já estavam no estoque: contam pela quantidade da nota.
       const recebidas = Math.max(Number(item.quantidade_estoque) || 0, Math.round(Number(item.quantidade) || 0))
@@ -2726,14 +2869,11 @@ function gravarDevolucaoArtesao({ artesao_id, nota_entrada_id, itens, observacao
       if (pedido.quantidade > restante) {
         throw new Error(`"${item.nome}": só ${restante} peça(s) desta nota ainda podem ser devolvidas.`)
       }
-      if (pedido.quantidade > Number(item.estoque)) {
-        throw new Error(`"${item.nome}": o estoque atual é ${item.estoque}.`)
-      }
       return {
         ...pedido,
         nota_id: item.nota_id,
         nota_data: item.nota_data,
-        produto_id: item.produto_id,
+        produto_id: produtoId,
         valor_unitario: Number(item.valor_unitario) || 0,
       }
     })
@@ -2754,6 +2894,7 @@ function gravarDevolucaoArtesao({ artesao_id, nota_entrada_id, itens, observacao
       const devolucaoId = insertDevolucao.run(notaId, artesao_id, valor, observacao || null, cfop).lastInsertRowid
       for (const linha of grupo) {
         insertItem.run(devolucaoId, linha.nota_item_id, linha.produto_id, linha.quantidade, linha.valor_unitario)
+        if (!linha.produto_id) continue
         assertUmaLinhaProdutoEstoque(
           updateEstoque.run(linha.quantidade, linha.produto_id),
           linha.produto_id,
@@ -2812,7 +2953,9 @@ function cancelarDevolucaoArtesao(id) {
   const simbolica = db.prepare('SELECT tipo FROM devolucoes_artesao WHERE id = ?').get(id)?.tipo === 'simbolica'
   const itens = simbolica
     ? []
-    : db.prepare('SELECT produto_id, quantidade FROM devolucoes_artesao_itens WHERE devolucao_id = ?').all(id)
+    : db
+        .prepare('SELECT produto_id, quantidade FROM devolucoes_artesao_itens WHERE devolucao_id = ? AND produto_id IS NOT NULL')
+        .all(id)
   const updateEstoque = db.prepare(`UPDATE produtos SET estoque = estoque + ?, sync_status = 'pending' WHERE id = ?`)
   const insertMov = db.prepare(`
     INSERT INTO movimentacoes_estoque (produto_id, tipo, quantidade, origem, data)
@@ -3602,6 +3745,10 @@ function exigirVendaSemNfceAutorizada(vendaId, acao) {
   if (nota && nota.status === 'autorizado') {
     throw new Error(`Esta venda tem cupom fiscal autorizado (nº ${nota.numero}). Cancele o cupom em Vendas antes de ${acao}.`)
   }
+  // Cupom cancelado: as peças já voltaram ao estoque. Mexer na venda estornaria de novo.
+  if (nota && nota.status === 'cancelado') {
+    throw new Error(`O cupom desta venda (nº ${nota.numero}) foi cancelado e as peças já voltaram ao estoque. Para refazer, registre uma nova venda no PDV.`)
+  }
 }
 
 // --- Configuração fiscal do emitente ---
@@ -3775,6 +3922,9 @@ module.exports = {
   listarVendasPorPeriodo,
   listarVendasPorPeriodoEArtesao,
   excluirVenda,
+  estornarEstoqueVendaCancelada,
+  listarVendasCanceladasPendentes,
+  resolverVendaCancelada,
   obterVendaParaEdicao,
   atualizarVenda,
   criarMovimentacaoCaixa,
@@ -3815,6 +3965,8 @@ module.exports = {
   listarNotasEntrada,
   listarItensNotaEntrada,
   excluirNotaEntrada,
+  notasEntradaEstoqueManual,
+  definirNotasEntradaEstoqueManual,
   corrigirItemNotaEntrada,
   juntarProdutos,
   listarVinculosNotaEntrada,

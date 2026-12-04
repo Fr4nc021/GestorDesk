@@ -110,6 +110,8 @@ const {
   listarVendasPorPeriodo,
   listarVendasPorPeriodoEArtesao,
   excluirVenda,
+  listarVendasCanceladasPendentes,
+  resolverVendaCancelada,
   obterVendaParaEdicao,
   atualizarVenda,
   criarMovimentacaoCaixa,
@@ -152,6 +154,8 @@ const {
   excluirNotaEntrada,
   corrigirItemNotaEntrada,
   juntarProdutos,
+  notasEntradaEstoqueManual,
+  definirNotasEntradaEstoqueManual,
   listarVinculosNotaEntrada,
   registrarDevolucaoArtesao,
   registrarDevolucaoArtesaoAvulsa,
@@ -349,6 +353,8 @@ ipcMain.handle('listar-itens-nota-entrada', (_, notaId) => listarItensNotaEntrad
 ipcMain.handle('excluir-nota-entrada', (_, id) => excluirNotaEntrada(id))
 ipcMain.handle('corrigir-item-nota-entrada', (_, dados) => corrigirItemNotaEntrada(dados))
 ipcMain.handle('juntar-produtos', (_, dados) => juntarProdutos(dados))
+ipcMain.handle('notas-entrada-estoque-manual', () => notasEntradaEstoqueManual())
+ipcMain.handle('definir-notas-entrada-estoque-manual', (_, ativo) => definirNotasEntradaEstoqueManual(ativo))
 ipcMain.handle('listar-vinculos-nota-entrada', (_, artesaoId) => listarVinculosNotaEntrada(artesaoId))
 ipcMain.handle('registrar-devolucao-artesao', (_, dados) => registrarDevolucaoArtesao(dados))
 ipcMain.handle('registrar-devolucao-artesao-avulsa', (_, dados) => registrarDevolucaoArtesaoAvulsa(dados))
@@ -669,6 +675,8 @@ ipcMain.handle('listar-vendas-por-periodo-e-artesao', (_, dataInicio, dataFim, a
   listarVendasPorPeriodoEArtesao(dataInicio, dataFim, artesaoId ?? null),
 )
 ipcMain.handle('excluir-venda', (_, id) => excluirVenda(id))
+ipcMain.handle('listar-vendas-canceladas-pendentes', () => listarVendasCanceladasPendentes())
+ipcMain.handle('resolver-venda-cancelada', (_, vendaId, devolverEstoque) => resolverVendaCancelada(vendaId, !!devolverEstoque))
 ipcMain.handle('obter-venda-para-edicao', (_, id) => obterVendaParaEdicao(id))
 ipcMain.handle('atualizar-venda', (_, id, data) => atualizarVenda(id, data))
 
@@ -713,19 +721,19 @@ ipcMain.handle('listar-produtos-mais-vendidos-por-periodo', (_, dataInicio, data
   listarProdutosMaisVendidosPorPeriodo(dataInicio, dataFim))
 
 // Relatórios
-ipcMain.handle('obter-resumo-vendas-periodo', (_, dataInicio, dataFim, artesaoId) => 
-  obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null))
-ipcMain.handle('obter-vendas-por-dia', (_, dataInicio, dataFim, artesaoId) => 
-  obterVendasPorDia(dataInicio, dataFim, artesaoId ?? null))
+ipcMain.handle('obter-resumo-vendas-periodo', (_, dataInicio, dataFim, artesaoId, opcoes) => 
+  obterResumoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null, opcoes || {}))
+ipcMain.handle('obter-vendas-por-dia', (_, dataInicio, dataFim, artesaoId, opcoes) => 
+  obterVendasPorDia(dataInicio, dataFim, artesaoId ?? null, opcoes || {}))
 ipcMain.handle('obter-total-vendas-hoje', () => obterTotalVendasHoje())
 ipcMain.handle('obter-lucro-periodo', (_, dataInicio, dataFim) => 
   obterLucroPeriodo(dataInicio, dataFim))
 ipcMain.handle('listar-produtos-mais-vendidos-por-periodo-e-artesao', (_, dataInicio, dataFim, artesaoId) => 
   listarProdutosMaisVendidosPorPeriodoEArtesao(dataInicio, dataFim, artesaoId ?? null))
-ipcMain.handle('contar-produtos-por-artesao', (_, artesaoId) => 
-  contarProdutosPorArtesao(artesaoId))
-ipcMain.handle('obter-relatorio-custo-vendas-periodo', (_, dataInicio, dataFim, artesaoId) => 
-  obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null))
+ipcMain.handle('contar-produtos-por-artesao', (_, artesaoId, opcoes) => 
+  contarProdutosPorArtesao(artesaoId, opcoes || {}))
+ipcMain.handle('obter-relatorio-custo-vendas-periodo', (_, dataInicio, dataFim, artesaoId, opcoes) => 
+  obterRelatorioCustoVendasPeriodo(dataInicio, dataFim, artesaoId ?? null, opcoes || {}))
 ipcMain.handle('obter-totais-pagamentos-por-periodo', (_, dataInicio, dataFim) =>
   obterTotaisPagamentosPorPeriodo(dataInicio, dataFim))
 

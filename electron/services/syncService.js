@@ -168,7 +168,9 @@ function createUpsertFromRemoteStmt(tabela) {
   const insertCols = [...colunas, 'sync_status']
   const placeholders = insertCols.map(() => '?').join(',')
 
-  const updateCols = colunas.filter((c) => c !== 'id')
+  // Colunas só locais não existem no Supabase: o pull não pode apagá-las.
+  const soLocais = COLUNAS_SO_LOCAIS[tabela] || []
+  const updateCols = colunas.filter((c) => c !== 'id' && !soLocais.includes(c))
   const updateSet = updateCols.map((c) => `${c} = excluded.${c}`).join(', ')
 
   const sql = `

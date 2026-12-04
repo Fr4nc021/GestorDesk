@@ -5,6 +5,7 @@ import BotaoAcao from '../components/BotaoAcao'
 import NotasEmitidas from './NotasEmitidas'
 import DevolucaoSimbolica from '../components/DevolucaoSimbolica'
 import ModalDevolucaoCliente from '../components/ModalDevolucaoCliente'
+import ModalRevisaoCancelados from '../components/ModalRevisaoCancelados'
 
 const SITUACOES = {
   sem_cupom: { label: 'Sem cupom', classe: 'neutro' },
@@ -126,6 +127,7 @@ export default function Vendas() {
   const [devolucaoVendaId, setDevolucaoVendaId] = useState(null)
   const [pendencias, setPendencias] = useState(null)
   const [detalhe, setDetalhe] = useState(null)
+  const [revisaoCancelados, setRevisaoCancelados] = useState(false)
 
   const carregar = useCallback(async () => {
     if (!window.electronAPI?.listarVendasComCupom) {
@@ -410,6 +412,9 @@ export default function Vendas() {
               <BotaoAcao icone="cancelar" perigo onClick={abrirCancelamento} disabled={ocupado || marcadas.length === 0}>
                 Cancelar cupom
               </BotaoAcao>
+              <BotaoAcao icone="devolver" onClick={() => setRevisaoCancelados(true)} disabled={ocupado}>
+                Revisar cancelados
+              </BotaoAcao>
             </div>
           </div>
 
@@ -579,6 +584,10 @@ export default function Vendas() {
             carregar()
           }}
         />
+      )}
+
+      {revisaoCancelados && (
+        <ModalRevisaoCancelados onFechar={() => setRevisaoCancelados(false)} onAlterado={carregar} />
       )}
 
       {pendencias && (
