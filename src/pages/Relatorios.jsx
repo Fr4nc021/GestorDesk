@@ -543,7 +543,7 @@ export default function Relatorios() {
       } else if (aba === TAB_PRODUTOS) {
         promessasCarregamento.push(
           api.listarProdutos().then(lista => {
-            const todos = lista || []
+            const todos = (lista || []).filter(p => !excluirInativos || p.ativo !== 0)
             setProdutosRelatorio(
               artesaoId ? todos.filter(p => p.artesao_id === artesaoId) : todos
             )
@@ -1139,7 +1139,12 @@ export default function Relatorios() {
     doc.text(`Gerado em: ${formatarDataParaExibir(hoje)}`, margin, y)
     y += 6
     doc.text(artesaoId ? `Fornecedor: ${artesaoNome}` : `Filtro: ${artesaoNome}`, margin, y)
-    y += 15
+    y += 6
+    if (excluirInativos) {
+      doc.text('Produtos inativos excluídos', margin, y)
+      y += 6
+    }
+    y += 9
 
     doc.setTextColor(0, 0, 0)
     doc.setFont('helvetica', 'bold')
@@ -1542,7 +1547,7 @@ export default function Relatorios() {
               </label>
             </div>
           )}
-          {aba === TAB_ARTESAO && (
+          {(aba === TAB_ARTESAO || aba === TAB_PRODUTOS) && (
             <div className="relatorios-field relatorios-field-check">
               <label className="relatorios-check-label" htmlFor="rel-excluir-inativos">
                 <input
